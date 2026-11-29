@@ -87,7 +87,9 @@ pub fn search_processes(query: &str, refresh: bool) -> Vec<ProcRow> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         let mut rows = snap.clone();
-        rows.sort_by_key(|r| r.name.to_lowercase());
+        // Cached: `sort_by_key` re-runs the key for every comparison, which is
+        // a lowercase allocation per comparison rather than per row.
+        rows.sort_by_cached_key(|row| row.name.to_lowercase());
         rows.truncate(PROC_RESULT_LIMIT);
         return rows;
     }
@@ -105,10 +107,9 @@ pub fn search_processes(query: &str, refresh: bool) -> Vec<ProcRow> {
             score_row(row, trimmed, &prepared, is_numeric, exact_port).map(|s| (s, row))
         })
         .collect();
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-    });
+    // Cached for the same reason: the tie-break lowercases, and a comparator
+    // would do it O(n log n) times instead of once per row.
+    scored.sort_by_cached_key(|(score, row)| (std::cmp::Reverse(*score), row.name.to_lowercase()));
     scored.truncate(PROC_RESULT_LIMIT);
     scored.into_iter().map(|(_, row)| row.clone()).collect()
 }
