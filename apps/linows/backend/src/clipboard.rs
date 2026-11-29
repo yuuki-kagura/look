@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::clipimage;
 
 const MAX_ENTRY_BYTES: usize = 30_000;
+/// How often the monitor looks when the platform gives it no change
+/// notification (Linux).
 const POLL_MS: u64 = 500;
+/// How long a notified platform waits for the next change before looking
+/// anyway: a safety net for a write nothing announced, not a poll.
+const SAFETY_RECHECK: Duration = Duration::from_secs(30);
 /// Polls between image reads, at the fastest and (once the same picture keeps
 /// coming back) at the slowest. Reading an image decodes it, which is not work
 /// to do twice a second for as long as one sits on the clipboard.
@@ -156,14 +161,21 @@ pub fn start_monitor() {
         max_images,
     });
 
-    std::thread::spawn(|| {
+    // Windows says when the clipboard changes; elsewhere the timer is the
+    // only signal there is.
+    #[cfg(target_os = "windows")]
+    let changes = crate::platform::windows::clipboard_events::changes();
+    #[cfg(not(target_os = "windows"))]
+    let changes = None;
+
+    std::thread::spawn(move || {
         let mut clipboard = connect();
 
         let mut image_backoff = IMAGE_POLL_MIN_TICKS;
         let mut image_wait = 0;
 
         loop {
-            std::thread::sleep(Duration::from_millis(POLL_MS));
+            wait_for_change(changes.as_ref());
 
             // A copy carrying text is not an image copy, and the cheap read
             // is the one that runs every poll.
@@ -186,6 +198,18 @@ pub fn start_monitor() {
             image_wait = image_backoff;
         }
     });
+}
+
+/// Waits until the clipboard may have changed: a notification where the
+/// platform has one, the poll where it does not. The timeout is a safety net,
+/// not a schedule - an idle session wakes for nothing.
+fn wait_for_change(changes: Option<&std::sync::mpsc::Receiver<()>>) {
+    match changes {
+        Some(changes) => {
+            let _ = changes.recv_timeout(SAFETY_RECHECK);
+        }
+        None => std::thread::sleep(Duration::from_millis(POLL_MS)),
+    }
 }
 
 /// Waits for a clipboard handle, however long it takes. Look can be up before

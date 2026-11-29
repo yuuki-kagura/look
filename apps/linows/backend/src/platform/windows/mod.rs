@@ -12,6 +12,7 @@ pub fn ensure_mta() {
 
 pub mod autostart;
 pub mod clipboard;
+pub mod clipboard_events;
 pub mod drives;
 pub mod fonts;
 pub mod icons;
