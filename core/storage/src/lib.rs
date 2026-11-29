@@ -512,14 +512,16 @@ impl SqliteStore {
             .as_secs() as i64;
 
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
+        // Cached: this runs on every selection, and the two statements never
+        // change, so re-parsing them each time is work with nothing to show.
+        tx.prepare_cached(
             "INSERT INTO usage_events(candidate_id, action, used_at_unix_s) VALUES (?1, ?2, ?3)",
-            params![candidate_id, action, now],
-        )?;
-        tx.execute(
+        )?
+        .execute(params![candidate_id, action, now])?;
+        tx.prepare_cached(
             "UPDATE candidates SET use_count = use_count + 1, last_used_at_unix_s = ?2 WHERE id = ?1",
-            params![candidate_id, now],
-        )?;
+        )?
+        .execute(params![candidate_id, now])?;
         tx.commit()?;
         Ok(())
     }
@@ -535,22 +537,22 @@ impl SqliteStore {
         }
         let now = current_unix_s()?;
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO url_history(url, hit_count, last_used_at_unix_s) VALUES (?1, 1, ?2)
              ON CONFLICT(url) DO UPDATE SET
                  hit_count = hit_count + 1,
                  last_used_at_unix_s = ?2",
-            params![url, now],
-        )?;
+        )?
+        .execute(params![url, now])?;
         // Capacity-bound retention: keep only the most-recently-used rows.
-        tx.execute(
+        tx.prepare_cached(
             "DELETE FROM url_history WHERE url NOT IN (
                SELECT url FROM url_history
                ORDER BY last_used_at_unix_s DESC, url ASC
                LIMIT ?1
              )",
-            params![MAX_URL_HISTORY_ROWS as i64],
-        )?;
+        )?
+        .execute(params![MAX_URL_HISTORY_ROWS as i64])?;
         tx.commit()?;
         Ok(())
     }
@@ -724,7 +726,7 @@ impl SqliteStore {
     pub fn clipboard_image_hashes(&self) -> StorageResult<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT content_hash FROM clipboard_entries WHERE kind = ?1")?;
+            .prepare_cached("SELECT content_hash FROM clipboard_entries WHERE kind = ?1")?;
         let mapped = stmt.query_map(params![CLIPBOARD_KIND_IMAGE], |row| row.get(0))?;
         Ok(mapped.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -732,14 +734,18 @@ impl SqliteStore {
     pub fn delete_clipboard_entry(&self, id: i64) -> StorageResult<bool> {
         let changed = self
             .conn
-            .execute("DELETE FROM clipboard_entries WHERE id = ?1", params![id])?;
+            .prepare_cached("DELETE FROM clipboard_entries WHERE id = ?1")?
+            .execute(params![id])?;
         Ok(changed > 0)
     }
 
     /// Forget everything copied. The user-facing promise behind persisting
     /// clipboard history at all, so it must be one call, not a per-row loop.
     pub fn clear_clipboard_entries(&self) -> StorageResult<usize> {
-        Ok(self.conn.execute("DELETE FROM clipboard_entries", [])?)
+        Ok(self
+            .conn
+            .prepare_cached("DELETE FROM clipboard_entries")?
+            .execute([])?)
     }
 
     pub fn delete_stale_candidates(&mut self, older_than_unix_s: i64) -> StorageResult<usize> {
